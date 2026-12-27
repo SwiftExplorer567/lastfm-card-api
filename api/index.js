@@ -183,9 +183,60 @@ function buildSvg({ title, artist, album, isNowPlaying, artworkDataUri, username
 </svg>`.trim();
 }
 
+async function fetchRecentTrack(username, apiKey) {
+  const apiUrl =
+    "https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks" +
+    "&user=" + encodeURIComponent(username) +
+    "&api_key=" + encodeURIComponent(apiKey) +
+    "&format=json&limit=1";
+  const apiRes = await fetch(apiUrl, { signal: AbortSignal.timeout(8000) });
+  if (!apiRes.ok) throw new Error("Last.fm HTTP failure");
+  const data = await apiRes.json();
+  if (data?.error || !Array.isArray(data?.recenttracks?.track)) {
+    throw new Error("Invalid Last.fm response");
+  }
+  return data.recenttracks.track[0] || null;
+}
+
+// A lightweight public representation of the same configured user's latest
+// track. No artwork lookup, SVG generation, or API credential in the response.
+async function sendTrackJson(query, res, apiKey) {
+  const username = process.env.LASTFM_USERNAME || "hasanjws";
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Cache-Control", "no-store");
+
+  const send = (code, payload) => res.status(code).send(JSON.stringify(payload));
+  if (query.username !== undefined &&
+      (typeof query.username !== "string" ||
+       query.username.toLowerCase() !== username.toLowerCase())) {
+    return send(400, { error: "Unsupported username" });
+  }
+  if (!apiKey) return send(503, { error: "Last.fm unavailable" });
+
+  try {
+    const track = await fetchRecentTrack(username, apiKey);
+    let recentTrack = null;
+    if (track) {
+      const title = track.name;
+      const artist = track.artist?.["#text"] || track.artist?.name;
+      if (typeof title !== "string" || !title.trim() ||
+          typeof artist !== "string" || !artist.trim()) {
+        throw new Error("Incomplete Last.fm track");
+      }
+      recentTrack = { title, artist, nowPlaying: track["@attr"]?.nowplaying === "true" };
+    }
+    res.setHeader("Cache-Control", "public, max-age=60, s-maxage=60, stale-while-revalidate=30");
+    return send(200, { username, track: recentTrack });
+  } catch {
+    return send(502, { error: "Last.fm unavailable" });
+  }
+}
+
 module.exports = async (req, res) => {
   const query = req.query || {};
   const apiKey = process.env.LASTFM_API_KEY;
+  if (query.format === "json") return sendTrackJson(query, res, apiKey);
   const username = query.username || process.env.LASTFM_USERNAME || "hasanjws";
 
   let svg = "";
@@ -201,15 +252,7 @@ module.exports = async (req, res) => {
     });
   } else {
     try {
-      const apiUrl =
-        `https://ws.audioscrobbler.com/2.0/?method=user.getrecenttracks` +
-        `&user=${encodeURIComponent(username)}` +
-        `&api_key=${encodeURIComponent(apiKey)}` +
-        `&format=json&limit=1`;
-
-      const apiRes = await fetch(apiUrl);
-      const data = await apiRes.json();
-      const track = data?.recenttracks?.track?.[0];
+      const track = await fetchRecentTrack(username, apiKey);
 
       if (!track) {
         svg = buildSvg({

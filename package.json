@@ -5,6 +5,7 @@
   "description": "Dynamic Last.fm now playing SVG card for GitHub Profile",
   "main": "api/index.js",
   "scripts": {
-    "dev": "node api/index.js"
+    "dev": "node api/index.js",
+    "test": "node --test"
   }
 }
